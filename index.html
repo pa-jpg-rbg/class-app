@@ -34,6 +34,7 @@ button,input,textarea{font:inherit;color:inherit}
 .chip.r{background:var(--redbg);color:var(--red)}.chip.o{background:var(--orgbg);color:var(--org)}
 .btn{height:52px;border:0;border-radius:14px;background:var(--ac);color:#fff;font-size:16px;font-weight:600;width:100%;cursor:pointer}
 .btn:disabled{opacity:.4}
+.row.pend{opacity:.55;pointer-events:none}.pendtag{font-size:12px;color:var(--mut);margin-left:6px;white-space:nowrap}
 .ghost{height:40px;border:0;border-radius:10px;background:var(--soft);color:var(--ac);font-weight:600;font-size:14px;flex:1;display:flex;align-items:center;justify-content:center;text-decoration:none}
 .search{display:flex;align-items:center;gap:8px;border-bottom:1px solid #111;height:44px;color:var(--mut)}
 .search input{border:0;outline:0;flex:1;background:transparent;font-size:16px}
@@ -203,7 +204,7 @@ html.app{zoom:.875}
     <label class="lab" for="recText">내용</label>
     <textarea id="recText" placeholder="기록할 내용"></textarea>
     <div class="msg" id="recMsg"></div>
-    <button class="btn" onclick="saveRec()">저장</button>
+    <button class="btn" id="recSave" onclick="saveRec()">저장</button>
     <div class="lab" style="margin-top:10px">최근 기록</div>
     <div id="recList"></div>
   </div>
@@ -255,9 +256,12 @@ html.app{zoom:.875}
     fit(); addEventListener('resize', fit); addEventListener('load', fit);
   })();
 
+  // 저장 요청은 누를 때마다 rid(한 번 쓰는 번호)를 붙임 → 폰이 같은 요청을 또 보내도 서버는 한 번만 저장
+  const WRITE_A = /^(saveAtt|addRecord|addEvent|delEvent|editAtt|delAtt|saveCheck|setDocs|markPrinted)$/;
+  const newRid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
   function api(action, data) {
     if (!CFG.s || !CFG.k) return Promise.reject(new Error('처음 한 번은 시트 메뉴의 학급관리 주소로 열어 주세요.'));
-    const u = CFG.s + '?api=cls&a=' + action + '&key=' + encodeURIComponent(CFG.k) + (data ? '&d=' + encodeURIComponent(JSON.stringify(data)) : '');
+    const u = CFG.s + '?api=cls&a=' + action + '&key=' + encodeURIComponent(CFG.k) + (data ? '&d=' + encodeURIComponent(JSON.stringify(data)) : '') + (WRITE_A.test(action) ? '&rid=' + newRid() : '');
     return fetch(u, { redirect: 'follow' }).then(r => r.json()).then(j => { if (j.error) throw new Error(j.error); return j.data; });
   }
   let D = null, ctx = null, rows = [], typingTimer = null, openId = null;
@@ -595,6 +599,8 @@ html.app{zoom:.875}
   function attRow(a, withDate) {
     const ps = perShort(a.type, perIdx(a.periods)), per = ps ? ' · ' + esc(ps) : '';
     const docs = (a.ev === ctx.missing || a.rep === ctx.missing) ? ' <span class="chip o">서류</span>' : '';
+    if (a._pend) return '<div class="row pend"><span>' + (withDate ? '<span style="color:var(--mut);font-size:13px;margin-right:8px">' + short(a.date) + '</span>' : '') + esc(a.name) +
+      '<span style="color:var(--mut);font-size:13px"> ' + esc(a.reason) + '</span></span><span><span class="' + chipCls(a.type) + '">' + esc(a.type) + per + '</span><span class="pendtag">저장 중…</span></span></div>';
     return '<div class="row" style="cursor:pointer" onclick="editDocs(\'' + esc(a.vid) + '\', this)"><span>' + (withDate ? '<span style="color:var(--mut);font-size:13px;margin-right:8px">' + short(a.date) + '</span>' : '') + esc(a.name) +
       '<span style="color:var(--mut);font-size:13px"> ' + esc(a.reason) + '</span></span><span><span class="' + chipCls(a.type) + '">' + esc(a.type) + per + '</span>' + docs + '</span></div>';
   }
@@ -708,10 +714,13 @@ html.app{zoom:.875}
   }
   function addEvent() {
     const d = { date: $('evDate').value, text: $('evText').value.trim() };
-    if (!d.text) return;
-    msg('evMsg', '저장 중…');
-    api('addEvent', d).then(ev => { D.events = ev; keep(D); renderEvents(); $('evText').value = ''; $('evDate').value = D.today; msg('evMsg', ''); })
-      .catch(e => msg('evMsg', e.message, 'bad'));
+    if (!d.text || addEvent.busy) return;
+    addEvent.busy = true; msg('evMsg', '저장 중…');
+    const one = { date: d.date, text: d.text, id: '', _pend: true };
+    D.events = (D.events || []).concat(one); renderEvents(); $('evText').value = '';
+    api('addEvent', d).then(ev => { D.events = ev; keep(D); renderEvents(); $('evDate').value = D.today; msg('evMsg', ''); })
+      .catch(e => { D.events = D.events.filter(x => x !== one); renderEvents(); if (!$('evText').value) $('evText').value = d.text; msg('evMsg', '저장 안 됨: ' + e.message, 'bad'); })
+      .finally(() => { addEvent.busy = false; });
   }
   function delEvent(id) {
     if (!confirm('이 일정을 지울까요?')) return;
@@ -772,11 +781,26 @@ html.app{zoom:.875}
     if (!picked.length) return;
     $('saveAtt').disabled = true; msg('attMsg', '저장 중…');
     const payload = picked.map(r => ({ date: r.date, id: r.id, name: r.name, type: r.type, reason: r.reason, evidence: r.evidence, report: r.report, note: r.note, periods: r.periods }));
+    const L = ctx.periodLabels || [];
+    const pend = payload.map(r => ({ _pend: true, date: r.date, id: r.id, name: r.name, type: r.type, reason: r.reason || '', ev: r.evidence || '', rep: r.report || '', vid: '',
+      periods: (r.periods || []).map(k => L[k]).filter(Boolean).join(' , ') }));
+    const text = $('text').value;
+    const put = on => {
+      if (on) pend.slice().reverse().forEach(a => { D.att.unshift(a); if (a.date === D.today) D.todayAtt.unshift(a); });
+      else { D.att = D.att.filter(a => pend.indexOf(a) < 0); D.todayAtt = D.todayAtt.filter(a => pend.indexOf(a) < 0); }
+    };
+    put(true); $('text').value = ''; rows = []; renderPreview(); renderHome(); renderAttList(); $('saveAtt').disabled = true;
     api('saveAtt', payload).then(res => {
-      $('text').value = ''; rows = []; renderPreview();
-      msg('attMsg', res.count + '건 저장했어요', 'ok'); reload();
+      pend.forEach((a, i) => { delete a._pend; a.vid = (res.keys || [])[i] || ''; ctx.existing.push(a.date + '|' + a.id); ctx.existingSet.add(a.date + '|' + a.id); });
+      keep(D); renderHome(); renderAttList(); if ($('chkGrid').children.length) renderCheck();
+      if (pend.some(a => !a.vid)) reload();   // ID를 못 받았으면 줄 고치기에 필요하니 새로 받음
+      msg('attMsg', res.count + '건 저장했어요', 'ok');
       if (smsCur) smsReply(picked[0]);
-    }).catch(e => { msg('attMsg', e.message, 'bad'); $('saveAtt').disabled = false; });
+    }).catch(e => {
+      put(false); renderHome(); renderAttList();
+      if (!$('text').value) { $('text').value = text; $('text').dispatchEvent(new Event('input')); }
+      msg('attMsg', '저장 안 됨: ' + e.message, 'bad');
+    });
   }
   // 최근 3일은 펼쳐 보이고(날짜 최신순 → 이름순), 그 전은 달마다 접어 둠
   function renderAttList() {
@@ -795,14 +819,18 @@ html.app{zoom:.875}
     const cur = $('recStu').value;
     $('recStu').innerHTML = '<option value="">학생 고르기</option>' + D.students.map(s => '<option value="' + s['학번'] + '">' + s['학번'].slice(-2) + ' ' + esc(s['이름']) + '</option>').join('');
     if (cur) $('recStu').value = cur;
-    $('recList').innerHTML = D.records.slice(0, 40).map(r => '<div class="row" style="align-items:flex-start;padding:12px 0;flex-direction:column;gap:4px"><span style="font-size:13px;color:var(--mut)">' + short(r.date) + ' · ' + esc(nameOf(r.id)) + '</span><span>' + esc(r.text) + '</span></div>').join('') || '<div class="empty">기록 없음</div>';
+    $('recList').innerHTML = D.records.slice(0, 40).map(r => '<div class="row' + (r._pend ? ' pend' : '') + '" style="align-items:flex-start;padding:12px 0;flex-direction:column;gap:4px"><span style="font-size:13px;color:var(--mut)">' + short(r.date) + ' · ' + esc(nameOf(r.id)) + (r._pend ? '<span class="pendtag">저장 중…</span>' : '') + '</span><span>' + esc(r.text) + '</span></div>').join('') || '<div class="empty">기록 없음</div>';
   }
   function saveRec() {
     const rec = { id: $('recStu').value, date: $('recDate').value, text: $('recText').value };
     if (!rec.id || !rec.text.trim()) return msg('recMsg', '학생과 내용을 적어 주세요.', 'bad');
-    msg('recMsg', '저장 중…');
-    api('addRecord', rec).then(() => { $('recText').value = ''; msg('recMsg', '저장했어요', 'ok'); reload(); })
-      .catch(e => msg('recMsg', e.message, 'bad'));
+    const b = $('recSave'); if (b.disabled) return;
+    b.disabled = true; msg('recMsg', '저장 중…');
+    const one = { date: rec.date, id: rec.id, text: rec.text.trim(), _pend: true };
+    D.records.unshift(one); $('recText').value = ''; renderRec();
+    api('addRecord', rec).then(() => { delete one._pend; keep(D); renderRec(); msg('recMsg', '저장했어요', 'ok'); })
+      .catch(e => { D.records = D.records.filter(x => x !== one); renderRec(); if (!$('recText').value) $('recText').value = rec.text; msg('recMsg', '저장 안 됨: ' + e.message, 'bad'); })
+      .finally(() => { b.disabled = false; });
   }
 
   /* 출결 줄 고치기: 줄을 누르면 날짜·종류·교시·사유·서류 고치기 / 지우기 (V열 ID=vid로 찾음) */
@@ -829,7 +857,12 @@ html.app{zoom:.875}
         periods: Array.from(box.querySelectorAll('#dePer button.on')).map(b => +b.dataset.k) };
       if (!d.date) return msg('deMsg', '날짜를 골라 주세요.', 'bad');
       busy(true); msg('deMsg', '저장 중…');
-      api('editAtt', d).then(() => { msg('deMsg', '고쳤어요', 'ok'); reload(); })
+      api('editAtt', d).then(() => {
+        const L = ctx.periodLabels || [];
+        Object.assign(a, { date: d.date, type: d.type, reason: d.reason, ev: d.ev, rep: d.rep, periods: d.periods.map(k => L[k]).filter(Boolean).join(' , ') });
+        D.todayAtt = D.att.filter(x => x.date === D.today); keep(D);
+        box.remove(); renderHome(); renderAttList(); if ($('chkGrid').children.length) renderCheck();
+      })
         .catch(e => { msg('deMsg', e.message, 'bad'); busy(false); });
     };
     box.querySelector('.del').onclick = () => {
@@ -837,7 +870,7 @@ html.app{zoom:.875}
       busy(true); msg('deMsg', '지우는 중…');
       api('delAtt', { vid, id: a.id }).then(() => {
         D.att = D.att.filter(x => x.vid !== vid); D.todayAtt = D.todayAtt.filter(x => x.vid !== vid);
-        box.remove(); render(); reload();
+        keep(D); box.remove(); renderHome(); renderAttList(); if ($('chkGrid').children.length) renderCheck();
       }).catch(e => { msg('deMsg', e.message, 'bad'); busy(false); });
     };
     el.after(box);
