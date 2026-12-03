@@ -107,8 +107,8 @@ html.app{zoom:.875}
 .nb{height:54px;border-radius:12px;border:1px solid #dcdcda;background:#fff;font-size:15px;cursor:pointer}
 .nb small{display:block;font-size:11px;color:var(--mut)}
 .nb.on{background:var(--ac);color:#fff;border-color:var(--ac)}.nb.on small{color:#fff;opacity:.8}
-.nb{position:relative}.nb .bt{position:absolute;top:3px;right:6px;font-size:10px;font-weight:600;opacity:.75}
-.nb .at{position:absolute;top:3px;right:6px;font-size:10px;font-weight:600;color:var(--org)}.nb .bt~.at{right:auto;left:6px}
+.nb{position:relative}
+.nb .at{position:absolute;top:3px;right:6px;font-size:10px;font-weight:600;color:var(--org)}
 .nb.ab{background:var(--redbg);border-color:#f3cdc8;color:var(--red)}.nb.ab small,.nb.ab .at{color:var(--red)}
 .nb.on .at{color:#fff;opacity:.85}
 .docedit{display:grid;grid-template-columns:44px 1fr;gap:8px 10px;align-items:center;padding:12px;margin:6px 0 10px;border:1px solid var(--line);border-radius:10px;background:var(--soft);font-size:14px}
@@ -216,7 +216,6 @@ html.app{zoom:.875}
   <div class="wrap">
     <input class="line" type="date" id="chkDate" aria-label="날짜" onchange="loadCheck()">
     <div class="lab" id="chkInfo"></div>
-    <div class="lab" id="chkBt" style="color:var(--ac)"></div>
     <div class="grid" id="chkGrid"></div>
     <div class="msg" id="chkMsg"></div>
     <button class="btn" id="chkSave" onclick="saveCheck()">저장</button>
@@ -877,8 +876,7 @@ html.app{zoom:.875}
   }
 
   /* 출석 체크 */
-  // chkOff = 이 화면에서 손으로 끈 학생 (블루투스 감지로 다시 켜지 않음), chkBt = 학번 → 마지막 감지 시각
-  let chk = new Set(), chkSaved = false, chkOff = new Set(), chkBt = {}, chkBtLast = null, chkTimer = null, chkAuto = '';
+  let chk = new Set(), chkSaved = false, chkAuto = '';
   // 그 날짜 출결 기록 → 학번별 { ab: 결석인지, t: 칸에 쓸 글자 }. 결석이 있으면 결석만, 없으면 지각·조퇴·결과
   function chkAtt(date) {
     const m = {};
@@ -894,16 +892,15 @@ html.app{zoom:.875}
   function renderCheck() {
     const att = chkAtt($('chkDate').value);
     $('chkGrid').innerHTML = D.students.map(s => {
-      const id = s['학번'], bt = chk.has(id) && chkBt[id] ? '<span class="bt">' + esc(chkBt[id]) + '</span>' : '';
+      const id = s['학번'];
       const a = att[id], at = a ? '<span class="at">' + esc(a.t.join('·')) + '</span>' : '';
-      return '<button class="nb' + (chk.has(id) ? ' on' : a && a.ab ? ' ab' : '') + '" onclick="tgChk(\'' + id + '\')">' + bt + at + '<small>' + id.slice(-2) + '</small>' + esc(s['이름']) + '</button>';
+      return '<button class="nb' + (chk.has(id) ? ' on' : a && a.ab ? ' ab' : '') + '" onclick="tgChk(\'' + id + '\')">' + at + '<small>' + id.slice(-2) + '</small>' + esc(s['이름']) + '</button>';
     }).join('');
     $('chkInfo').textContent = '출석 ' + chk.size + ' / ' + D.students.length + (chkSaved ? ' · 저장된 기록 있음' : ' · 아직 저장 안 함');
-    $('chkBt').textContent = chkBtLast ? '블루투스 자동 반영 중 · ' + chkBtLast.time + ' 스캔 (' + chkBtLast.found + '명 감지) · 시각 = 마지막 감지' : '';
   }
   function tgChk(id) {
     chkDirty = true;
-    if (chk.has(id)) { chk.delete(id); chkOff.add(id); } else { chk.add(id); chkOff.delete(id); }
+    if (chk.has(id)) chk.delete(id); else chk.add(id);
     renderCheck(); msg('chkMsg', '');
   }
   // 날짜별 체크 상태를 이 기기에 저장(최근 14일) → 탭을 열면 바로 그리고, 최신 내용은 뒤에서 받아 바꿈
@@ -922,7 +919,7 @@ html.app{zoom:.875}
   }
   function loadCheck() {
     const date = $('chkDate').value; if (!date) return;
-    chkOff = new Set(); chkBt = {}; chkBtLast = null; chkDirty = false;
+    chkDirty = false;
     const c = chkStore[date];
     if (c) { chk = new Set(c.present); chkSaved = c.saved; msg('chkMsg', ''); }
     else { chk = new Set(); chkSaved = false; msg('chkMsg', '불러오는 중…'); }
@@ -931,27 +928,15 @@ html.app{zoom:.875}
       if ($('chkDate').value !== date) return;
       chkKeep(date, r.present, r.saved);
       if (!chkDirty) { chk = new Set(r.present); chkSaved = r.saved; }   // 그새 누른 칸이 있으면 화면 그대로 둠
-      chkBt = r.bt || {}; chkBtLast = r.btLast || null; renderCheck(); msg('chkMsg', '');
+      renderCheck(); msg('chkMsg', '');
     }).catch(e => msg('chkMsg', e.message, 'bad'));
   }
-  // 오늘 날짜 체크 탭이 보이는 동안 10초마다: 블루투스로 O 된 학생을 더하기만 함 (빼지 않음)
-  function pollCheck() {
-    const date = $('chkDate').value;
-    if (document.hidden || !D || date !== D.today || !$('p-chk').classList.contains('on')) return;
-    api('getCheck', { date }).then(r => {
-      if ($('chkDate').value !== date) return;
-      r.present.forEach(id => { if (!chkOff.has(id)) chk.add(id); });
-      chkSaved = chkSaved || r.saved; chkBt = r.bt || {}; chkBtLast = r.btLast || null;
-      renderCheck();
-    }).catch(() => {});
-  }
-  if (!chkTimer) chkTimer = setInterval(pollCheck, 10000);
   function saveCheck() {
     const date = $('chkDate').value; if (!date) return msg('chkMsg', '날짜를 골라 주세요.', 'bad');
     if ($('chkSave').disabled) return;
     $('chkSave').disabled = true; msg('chkMsg', '저장 중…');
     const present = Array.from(chk);
-    api('saveCheck', { date, present, off: Array.from(chkOff) }).then(r => {
+    api('saveCheck', { date, present }).then(r => {
       chkSaved = true; chkKeep(date, present, true); if ($('chkDate').value === date) chkDirty = false; renderCheck(); msg('chkMsg', '저장했어요 · 출석 ' + r.present + ' / 결석 ' + (r.count - r.present), 'ok');
     }).catch(e => msg('chkMsg', e.message, 'bad')).finally(() => { $('chkSave').disabled = false; });
   }
