@@ -902,15 +902,37 @@ html.app{zoom:.875}
     $('chkBt').textContent = chkBtLast ? '블루투스 자동 반영 중 · ' + chkBtLast.time + ' 스캔 (' + chkBtLast.found + '명 감지) · 시각 = 마지막 감지' : '';
   }
   function tgChk(id) {
+    chkDirty = true;
     if (chk.has(id)) { chk.delete(id); chkOff.add(id); } else { chk.add(id); chkOff.delete(id); }
     renderCheck(); msg('chkMsg', '');
   }
+  // 날짜별 체크 상태를 이 기기에 저장(최근 14일) → 탭을 열면 바로 그리고, 최신 내용은 뒤에서 받아 바꿈
+  let chkStore = {}, chkDirty = false;
+  try { chkStore = JSON.parse(localStorage.getItem('cls_chk') || '{}') || {}; } catch (e) {}
+  function chkKeep(date, present, saved) {
+    chkStore[date] = { present, saved };
+    const ks = Object.keys(chkStore).sort(); while (ks.length > 14) delete chkStore[ks.shift()];
+    try { localStorage.setItem('cls_chk', JSON.stringify(chkStore)); } catch (e) {}
+  }
+  // 서버가 「get」에 오늘 체크 상태를 같이 줌 → 저장해 두고, 그 날짜를 보고 있고 손대지 않았으면 바로 바꿈
+  function chkFromGet(d) {
+    if (!d || !d.check) return;
+    chkKeep(d.check.date, d.check.present, d.check.saved);
+    if ($('chkDate').value === d.check.date && !chkDirty) { chk = new Set(d.check.present); chkSaved = d.check.saved; if ($('chkGrid').children.length) renderCheck(); }
+  }
   function loadCheck() {
     const date = $('chkDate').value; if (!date) return;
-    msg('chkMsg', '불러오는 중…');
-    chkOff = new Set(); chkBt = {}; chkBtLast = null;
-    api('getCheck', { date }).then(r => { if ($('chkDate').value !== date) return; chk = new Set(r.present); chkSaved = r.saved; chkBt = r.bt || {}; chkBtLast = r.btLast || null; renderCheck(); msg('chkMsg', ''); })
-      .catch(e => msg('chkMsg', e.message, 'bad'));
+    chkOff = new Set(); chkBt = {}; chkBtLast = null; chkDirty = false;
+    const c = chkStore[date];
+    if (c) { chk = new Set(c.present); chkSaved = c.saved; msg('chkMsg', ''); }
+    else { chk = new Set(); chkSaved = false; msg('chkMsg', '불러오는 중…'); }
+    renderCheck();
+    api('getCheck', { date }).then(r => {
+      if ($('chkDate').value !== date) return;
+      chkKeep(date, r.present, r.saved);
+      if (!chkDirty) { chk = new Set(r.present); chkSaved = r.saved; }   // 그새 누른 칸이 있으면 화면 그대로 둠
+      chkBt = r.bt || {}; chkBtLast = r.btLast || null; renderCheck(); msg('chkMsg', '');
+    }).catch(e => msg('chkMsg', e.message, 'bad'));
   }
   // 오늘 날짜 체크 탭이 보이는 동안 10초마다: 블루투스로 O 된 학생을 더하기만 함 (빼지 않음)
   function pollCheck() {
@@ -926,9 +948,11 @@ html.app{zoom:.875}
   if (!chkTimer) chkTimer = setInterval(pollCheck, 10000);
   function saveCheck() {
     const date = $('chkDate').value; if (!date) return msg('chkMsg', '날짜를 골라 주세요.', 'bad');
+    if ($('chkSave').disabled) return;
     $('chkSave').disabled = true; msg('chkMsg', '저장 중…');
-    api('saveCheck', { date, present: Array.from(chk), off: Array.from(chkOff) }).then(r => {
-      chkSaved = true; renderCheck(); msg('chkMsg', '저장했어요 · 출석 ' + r.present + ' / 결석 ' + (r.count - r.present), 'ok');
+    const present = Array.from(chk);
+    api('saveCheck', { date, present, off: Array.from(chkOff) }).then(r => {
+      chkSaved = true; chkKeep(date, present, true); if ($('chkDate').value === date) chkDirty = false; renderCheck(); msg('chkMsg', '저장했어요 · 출석 ' + r.present + ' / 결석 ' + (r.count - r.present), 'ok');
     }).catch(e => msg('chkMsg', e.message, 'bad')).finally(() => { $('chkSave').disabled = false; });
   }
 
@@ -1234,7 +1258,7 @@ html.app{zoom:.875}
   // 마지막으로 받은 내용을 이 기기에 저장 → 다음에 열 때 바로 보여 주고, 최신 내용은 뒤에서 받아 바꿈
   function keep(d) { try { localStorage.setItem('cls_data', JSON.stringify(d)); } catch (e) {} }
   let lastLoad = 0;
-  function reload() { lastLoad = Date.now(); api('get').then(d => { D = d; keep(d); render(); if (!paper) loadPaper(true); }).catch(() => {}); }
+  function reload() { lastLoad = Date.now(); api('get').then(d => { D = d; keep(d); chkFromGet(d); render(); if (!paper) loadPaper(true); }).catch(() => {}); }
   // 폰에서 뒤에 두었던 앱을 다시 켤 때: 날짜가 바뀌었으면 날짜 칸을 오늘로, 5분 넘었으면 새로 받음
   document.addEventListener('visibilitychange', () => {
     if (document.hidden || !D) return;
@@ -1249,7 +1273,7 @@ html.app{zoom:.875}
   if (cached && cached.students) { D = cached; render(true); $('loading').style.display = 'none'; go('home'); }
   lastLoad = Date.now();
   api('get').then(d => {
-    D = d; keep(d); render(!cached);
+    D = d; keep(d); chkFromGet(d); render(!cached);
     if (!cached) { $('loading').style.display = 'none'; go('home'); }
   }).catch(e => { if (!cached) $('loading').textContent = '불러오기 실패: ' + e.message; });
 </script>
