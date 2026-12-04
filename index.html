@@ -57,6 +57,11 @@ textarea{width:100%;border:2px solid var(--ac);border-radius:14px;padding:14px;f
 .cats{display:grid;grid-template-columns:repeat(5,1fr);gap:6px}
 .cats button{height:40px;border:1px solid #dcdcda;border-radius:10px;background:#fff;font-size:15px;color:#111;cursor:pointer}
 .cats button.on{background:var(--ac);border-color:var(--ac);color:#fff;font-weight:600}
+.pendcard{border:1.5px solid var(--org);padding:10px 12px;gap:6px;margin-bottom:8px}.pendcard .t b{font-size:16px}.pendcard .ask{font-weight:400;font-size:14px;color:var(--org)}
+.pmeta{display:flex;align-items:center;gap:6px;font-size:13px;color:var(--mut)}.px{border:0;background:none;font-size:16px;color:var(--mut);padding:0 2px;cursor:pointer}
+.pinfo{font-size:13px;color:var(--mut)}
+.pers{display:flex;gap:4px}.pers button{flex:1;min-width:0;height:34px;border:1px solid #dcdcda;border-radius:8px;background:#fff;font-size:15px;color:#111;cursor:pointer;padding:0}
+.pers button:disabled{opacity:.5}
 input.line{height:44px;border:0;border-bottom:1px solid #111;outline:0;font-size:16px;width:100%;background:transparent}
 select.line{height:44px;border:0;border-bottom:1px solid #111;font-size:16px;width:100%;background:transparent}
 nav{position:fixed;left:0;right:0;bottom:0;max-width:520px;margin:0 auto;background:#fff;border-top:1px solid var(--line);display:grid;grid-template-columns:repeat(5,1fr);padding:6px 6px calc(10px + env(safe-area-inset-bottom))}
@@ -146,6 +151,7 @@ html.app{zoom:.875}
     <h1>3학년 2반</h1>
   </div>
   <div class="wrap">
+    <div id="pendHome" style="display:none"></div>
     <div class="lab">일정 · 전달사항</div>
     <div id="evList"></div>
     <div class="evadd"><input type="date" id="evDate" aria-label="날짜"><input id="evText" placeholder="일정이나 전달사항" aria-label="내용" onkeydown="if(event.key==='Enter')addEvent()"><button onclick="addEvent()">추가</button></div>
@@ -180,6 +186,7 @@ html.app{zoom:.875}
   <iframe id="attFrame" title="출결 도우미" style="display:none"></iframe>
   <div class="wrap" id="attInput">
     <div id="smsBox" style="display:none"></div>
+    <div id="pendBox" style="display:none"></div>
     <label class="lab" for="text">자유 입력 (여러 줄 가능)</label>
     <textarea id="text" placeholder="예) 이도윤 1교시 지각 병원 진료 진단서O" oninput="onType()"></textarea>
     <div class="ex">
@@ -781,8 +788,12 @@ html.app{zoom:.875}
     $('saveAtt').textContent = ok ? ok + '건 저장' : '저장';
   }
   function saveAtt() {
-    const picked = rows.filter(r => r.include);
-    if (!picked.length) return;
+    const all = rows.filter(r => r.include);
+    if (!all.length) return;
+    // 문자로 온 지각·조퇴·결과에 교시가 없으면 출결은 미루고 교시 대기 카드로 (2026-12-04)
+    const wait = smsCur ? all.filter(pendNeed) : [], picked = all.filter(r => wait.indexOf(r) < 0);
+    if (wait.length) pendAddRows(wait);
+    if (!picked.length) { $('text').value = ''; rows = []; renderPreview(); msg('attMsg', '교시가 없어 대기 카드로 두었어요. 학생이 오면 카드에서 교시를 누르세요.', 'ok'); smsLog(all); smsReply(all[0]); return; }
     $('saveAtt').disabled = true; msg('attMsg', '저장 중…');
     const payload = picked.map(r => ({ date: r.date, id: r.id, name: r.name, type: r.type, reason: r.reason, evidence: r.evidence, report: r.report, note: r.note, periods: r.periods }));
     const L = ctx.periodLabels || [];
@@ -799,7 +810,7 @@ html.app{zoom:.875}
       keep(D); renderHome(); renderAttList(); if ($('chkGrid').children.length) renderCheck();
       if (pend.some(a => !a.vid)) reload();   // ID를 못 받았으면 줄 고치기에 필요하니 새로 받음
       msg('attMsg', res.count + '건 저장했어요', 'ok');
-      if (smsCur) { smsLog(picked); smsReply(picked[0]); }
+      if (smsCur) { smsLog(all); smsReply(all[0]); }
     }).catch(e => {
       put(false); renderHome(); renderAttList();
       if (!$('text').value) { $('text').value = text; $('text').dispatchEvent(new Event('input')); }
@@ -1246,6 +1257,89 @@ html.app{zoom:.875}
     api('addRecord', rec).then(() => { delete one._pend; keep(D); renderRec(); })
       .catch(e => { D.records = D.records.filter(x => x !== one); renderRec(); msg('attMsg', '출결은 저장했어요. 기록(연락) 줄은 못 넣음: ' + e.message, 'bad'); });
   }
+
+  /* ───────── 교시 대기 카드 (2026-12-04 사용자: «교시 비워진 채로 저장을 눌러도 카드만 떠 있고 저장은 안 되도록. 주기적으로 교시 입력하라고 알림. 학생이 오면 카드에서 교시 눌러서 저장») ─────────
+   * 문자로 온 지각·조퇴·결과에 교시가 없으면 출결은 미루고 시트 「교시대기」에 카드로 둠(두 폰 모두 보임).
+   * 카드에서 교시를 누르면 그때 출결 저장. 알림은 PC 폰 비서가 1시간마다 웹 푸시(빈 내용) → sw.js 가 고정 문구로 띄움. */
+  const PUSH_KEY = 'BLvG9Aq2OR7zwvF-VbAOqVw7lbG3rFP-j8Bj8oFJnzJMbnb_FFuMuXXd4A6Bkf8vmMH-U39glYXaZigg9XMrAJ8';
+  const pendNeed = r => /(지각|조퇴|결과)$/.test(r.type || '') && !(r.periods && r.periods.length);
+  function pendAddRows(wait) {
+    const who = smsCur && smsCur.who || '';
+    wait.forEach(r => {
+      const p = { _pend: true, pid: '', at: new Date().toISOString(), date: r.date, id: r.id, name: r.name, type: r.type, reason: r.reason || '', evidence: r.evidence || '', report: r.report || '', note: r.note || '', who };
+      D.pend = (D.pend || []).concat(p);
+      api('pendAdd', { date: p.date, id: p.id, name: p.name, type: p.type, reason: p.reason, evidence: p.evidence, report: p.report, note: p.note, who })
+        .then(x => { p.pid = x.pid; delete p._pend; keep(D); renderPend(); })
+        .catch(e => { D.pend = D.pend.filter(y => y !== p); renderPend(); msg('attMsg', '대기 카드 저장 안 됨: ' + e.message, 'bad'); });
+    });
+    pushOn();
+    renderPend();
+  }
+  /** 카드의 교시 버튼들 [{t: 버튼 글자(숫자만), per: 해석기 말}]: 지각 = ○까지, 조퇴 = ○부터, 결과 = ○교시 */
+  function pendPers(type) {
+    const L = (ctx && ctx.periodLabels) || [], kind = (type.match(/(지각|조퇴|결과)$/) || [])[1];
+    const nm = { '조': '조회', '점': '점심', '종': '종례' };
+    return L.map(x => {
+      const n = /^\d+$/.test(x) ? x + '교시' : nm[x];
+      if (!n) return null;
+      if (kind === '지각') return x === '종' ? null : { t: x, per: n + '까지' };
+      if (kind === '조퇴') return x === '조' ? null : { t: x, per: n + '부터' };
+      return /^\d+$/.test(x) ? { t: x, per: n } : null;
+    }).filter(Boolean);
+  }
+  const pendAsk = type => /지각$/.test(type) ? '몇 교시까지?' : /조퇴$/.test(type) ? '몇 교시부터?' : '몇 교시?';
+  function pendAge(at) {
+    const m = Math.max(0, Math.round((Date.now() - new Date(at).getTime()) / 60000));
+    return m < 60 ? m + '분 전' : Math.floor(m / 60) + '시간 ' + (m % 60) + '분 전';
+  }
+  function renderPend() {
+    const list = (D && D.pend) || [];
+    const perm = window.Notification ? Notification.permission : 'denied';
+    const html = list.map(p => {
+      const d = new Date(p.date + 'T00:00:00'), busy = p._pend || p._busy, dis = busy ? ' disabled' : '';
+      return '<div class="card pendcard"><div class="t"><b>' + esc(p.name) + ' · ' + esc(p.type) + ' <span class="ask">' + pendAsk(p.type) + '</span></b>' +
+        '<span class="pmeta">' + (d.getMonth() + 1) + '/' + d.getDate() + '<button class="px"' + dis + ' title="카드 지우기" onclick="pendDel(\'' + esc(p.pid) + '\')">✕</button></span></div>' +
+        '<div class="pinfo">' + esc(p.reason ? p.reason + ' · ' : '') + (p.who ? esc(p.who) + ' 문자 · ' : '') + pendAge(p.at) +
+        (perm === 'default' ? ' · <a href="#" onclick="pushOn();return false">알림 켜기</a>' : '') + '</div>' +
+        '<div class="pers">' + pendPers(p.type).map(x => '<button type="button"' + dis + ' title="' + x.per + '" onclick="pendPick(\'' + esc(p.pid) + '\',\'' + x.per + '\')">' + x.t + '</button>').join('') + '</div></div>';
+    }).join('');
+    ['pendBox', 'pendHome'].forEach(id => { const el = $(id); if (el) { el.innerHTML = html; el.style.display = html ? '' : 'none'; } });
+  }
+  function pendPick(pid, per) {
+    const p = (D.pend || []).find(x => x.pid === pid);
+    if (!p || p._busy || p._pend) return;
+    const d = new Date(p.date + 'T00:00:00');
+    const line = [(d.getMonth() + 1) + '/' + d.getDate(), p.id, p.type, per, p.reason].filter(Boolean).join(' ');
+    const r = parseText(line, ctx)[0];
+    if (!r || !r.id || !(r.periods && r.periods.length)) return msg('attMsg', '교시를 못 읽었어요: ' + line, 'bad');
+    const row = { date: r.date, id: r.id, name: r.name, type: r.type, reason: r.reason, evidence: p.evidence || r.evidence, report: p.report || r.report, note: p.note || r.note, periods: r.periods };
+    p._busy = true; renderPend(); msg('attMsg', '저장 중…');
+    api('pendDone', { pid, row }).then(res => {
+      const L = ctx.periodLabels || [];
+      const a = { date: row.date, id: row.id, name: row.name, type: row.type, reason: row.reason || '', ev: row.evidence || '', rep: row.report || '', vid: (res.keys || [])[0] || '', periods: row.periods.map(k => L[k]).filter(Boolean).join(' , ') };
+      D.pend = D.pend.filter(x => x !== p);
+      D.att.unshift(a); if (a.date === D.today) D.todayAtt.unshift(a);
+      ctx.existing.push(a.date + '|' + a.id); ctx.existingSet.add(a.date + '|' + a.id);
+      keep(D); renderPend(); renderHome(); renderAttList(); if ($('chkGrid').children.length) renderCheck();
+      msg('attMsg', p.name + ' ' + row.type + ' ' + per + ' 저장했어요', 'ok');
+    }).catch(e => { p._busy = false; renderPend(); msg('attMsg', '저장 안 됨: ' + e.message, 'bad'); });
+  }
+  function pendDel(pid) {
+    const p = (D.pend || []).find(x => x.pid === pid);
+    if (!p || !confirm(p.name + ' ' + p.type + ' 카드를 지울까요? 출결은 저장되지 않아요.')) return;
+    p._busy = true; renderPend();
+    api('pendDel', { pid }).then(() => { D.pend = D.pend.filter(x => x !== p); keep(D); renderPend(); })
+      .catch(e => { p._busy = false; renderPend(); msg('attMsg', '못 지움: ' + e.message, 'bad'); });
+  }
+  /** 이 폰에서 교시 대기 알림 받기 (누를 때 한 번 허용 묻기). 구독 주소만 서버에 둠 */
+  function pushOn() {
+    if (!('serviceWorker' in navigator) || !window.PushManager || !window.Notification) return;
+    const go = () => navigator.serviceWorker.ready.then(reg => reg.pushManager.getSubscription().then(s => s || reg.pushManager.subscribe({
+      userVisibleOnly: true, applicationServerKey: Uint8Array.from(atob(PUSH_KEY.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0)) })))
+      .then(s => api('pushSub', { endpoint: s.endpoint })).catch(() => {});
+    if (Notification.permission === 'granted') return go();
+    if (Notification.permission === 'default') Notification.requestPermission().then(x => { renderPend(); if (x === 'granted') go(); });
+  }
   // 오늘 = 이 폰의 날짜 (저장해 둔 옛 자료·서버 응답이 늦어도 옛 날짜로 안 들어감)
   function localToday() { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
   let dateAuto = '';
@@ -1253,7 +1347,7 @@ html.app{zoom:.875}
     const t = localToday();
     if (D.today !== t) { D.today = t; D.todayAtt = (D.att || []).filter(a => a.date === t); }
     ctx = D.input; ctx.today = t; ctx.existingSet = new Set(ctx.existing);
-    renderHome(); renderStudents(); renderAttList(); renderRec();
+    renderHome(); renderPend(); renderStudents(); renderAttList(); renderRec();
     // 앱을 열 때(force)는 날짜 칸을 모두 오늘로. 그 밖엔 비었거나 앱이 넣은 옛 날짜 그대로일 때만 바꿈(손으로 고른 날짜는 둠)
     const old = (id, auto) => force || !$(id).value || ($(id).value === auto && auto !== t);
     if (old('chkDate', chkAuto)) { $('chkDate').value = chkAuto = t; loadCheck(); }

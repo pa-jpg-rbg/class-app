@@ -17,3 +17,21 @@ self.addEventListener('fetch', e => {
     return Response.redirect(back, 303);
   })());
 });
+
+/* 교시 대기 알림 (2026-12-04): PC 폰 비서가 1시간마다 빈 푸시를 보냄 → 고정 문구로 상태창 알림(이름·내용은 오지 않음).
+ * 누르면 학급앱 출결 입력 탭(교시 대기 카드)을 엶. */
+self.addEventListener('push', e => {
+  e.waitUntil(self.registration.showNotification('교시 넣을 학생이 있어요', {
+    body: '지각·조퇴 카드에서 교시를 눌러 저장하세요.', tag: 'cls-pend', renotify: true,
+    icon: new URL('icon-192.png', self.registration.scope).href, badge: new URL('icon-192.png', self.registration.scope).href,
+  }));
+});
+self.addEventListener('notificationclick', e => {
+  e.notification.close();
+  const url = new URL('./#go=att', self.registration.scope).href;
+  e.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(ws => {
+    const w = ws.find(x => x.url.startsWith(self.registration.scope));
+    if (w) return w.navigate(url).then(x => (x || w).focus()).catch(() => w.focus());
+    return self.clients.openWindow(url);
+  }));
+});
