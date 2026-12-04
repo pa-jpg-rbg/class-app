@@ -54,6 +54,9 @@ textarea{width:100%;border:2px solid var(--ac);border-radius:14px;padding:14px;f
 .card .t b{font-size:17px}
 .warn{font-size:13px;color:var(--org)}.err{font-size:13px;color:var(--red)}
 .msg{font-size:14px;color:var(--mut);min-height:20px}.msg.ok{color:var(--ac);font-weight:600}.msg.bad{color:var(--red)}
+.cats{display:grid;grid-template-columns:repeat(5,1fr);gap:6px}
+.cats button{height:40px;border:1px solid #dcdcda;border-radius:10px;background:#fff;font-size:15px;color:#111;cursor:pointer}
+.cats button.on{background:var(--ac);border-color:var(--ac);color:#fff;font-weight:600}
 input.line{height:44px;border:0;border-bottom:1px solid #111;outline:0;font-size:16px;width:100%;background:transparent}
 select.line{height:44px;border:0;border-bottom:1px solid #111;font-size:16px;width:100%;background:transparent}
 nav{position:fixed;left:0;right:0;bottom:0;max-width:520px;margin:0 auto;background:#fff;border-top:1px solid var(--line);display:grid;grid-template-columns:repeat(5,1fr);padding:6px 6px calc(10px + env(safe-area-inset-bottom))}
@@ -199,6 +202,8 @@ html.app{zoom:.875}
   <div class="wrap">
     <label class="lab" for="recStu">학생</label>
     <select class="line" id="recStu"></select>
+    <label class="lab">분류</label>
+    <div class="cats" id="recCat"><button type="button" class="on" onclick="pickCat(this)">상담</button><button type="button" onclick="pickCat(this)">관찰</button><button type="button" onclick="pickCat(this)">생기부</button><button type="button" onclick="pickCat(this)">입시</button><button type="button" onclick="pickCat(this)">출결</button></div>
     <label class="lab" for="recDate">날짜</label>
     <input class="line" type="date" id="recDate">
     <label class="lab" for="recText">내용</label>
@@ -814,18 +819,20 @@ html.app{zoom:.875}
   }
 
   /* 기록 */
+  function pickCat(b) { document.querySelectorAll('#recCat button').forEach(x => x.classList.toggle('on', x === b)); }
+  function curCat() { const b = document.querySelector('#recCat button.on'); return b ? b.textContent : '관찰'; }
   function renderRec() {
     const cur = $('recStu').value;
     $('recStu').innerHTML = '<option value="">학생 고르기</option>' + D.students.map(s => '<option value="' + s['학번'] + '">' + s['학번'].slice(-2) + ' ' + esc(s['이름']) + '</option>').join('');
     if (cur) $('recStu').value = cur;
-    $('recList').innerHTML = D.records.slice(0, 40).map(r => '<div class="row' + (r._pend ? ' pend' : '') + '" style="align-items:flex-start;padding:12px 0;flex-direction:column;gap:4px"><span style="font-size:13px;color:var(--mut)">' + short(r.date) + ' · ' + esc(nameOf(r.id)) + (r._pend ? '<span class="pendtag">저장 중…</span>' : '') + '</span><span>' + esc(r.text) + '</span></div>').join('') || '<div class="empty">기록 없음</div>';
+    $('recList').innerHTML = D.records.slice(0, 40).map(r => '<div class="row' + (r._pend ? ' pend' : '') + '" style="align-items:flex-start;padding:12px 0;flex-direction:column;gap:4px"><span style="font-size:13px;color:var(--mut)">' + short(r.date) + ' · ' + esc(nameOf(r.id)) + (r.cat ? ' · ' + esc(r.cat) : '') + (r._pend ? '<span class="pendtag">저장 중…</span>' : '') + '</span><span>' + esc(r.text) + '</span></div>').join('') || '<div class="empty">기록 없음</div>';
   }
   function saveRec() {
-    const rec = { id: $('recStu').value, date: $('recDate').value, text: $('recText').value };
+    const rec = { id: $('recStu').value, date: $('recDate').value, text: $('recText').value, cat: curCat(), src: '학급앱' };
     if (!rec.id || !rec.text.trim()) return msg('recMsg', '학생과 내용을 적어 주세요.', 'bad');
     const b = $('recSave'); if (b.disabled) return;
     b.disabled = true; msg('recMsg', '저장 중…');
-    const one = { date: rec.date, id: rec.id, text: rec.text.trim(), _pend: true };
+    const one = { date: rec.date, id: rec.id, text: rec.text.trim(), cat: rec.cat, _pend: true };
     D.records.unshift(one); $('recText').value = ''; renderRec();
     api('addRecord', rec).then(() => { delete one._pend; keep(D); renderRec(); msg('recMsg', '저장했어요', 'ok'); })
       .catch(e => { D.records = D.records.filter(x => x !== one); renderRec(); if (!$('recText').value) $('recText').value = rec.text; msg('recMsg', '저장 안 됨: ' + e.message, 'bad'); })
