@@ -1100,7 +1100,9 @@ html.app{zoom:.875}
   const SMS_DOC_SICK = '병원에서 진료 확인서를 발급받으시어 아이 편으로 제출 부탁드립니다.';
   const smsRieul = w => { const c = String(w).slice(-1).charCodeAt(0) - 0xac00; return c >= 0 && c < 11172 && c % 28 === 8; };
   function smsDraft(cur, r) {
-    const ho = { '어머니': '어머님', '아버지': '아버님' }[cur.who] || '보호자님';
+    // 공유는 보낸 사람을 몰라 who 가 빔 → 답장 카드 첫 번호(보통 어머니)를 따름. 그것도 모르면 어머님
+    const hw = cur.who || (smsNums(cur)[0] || [])[0];
+    const ho = { '어머니': '어머님', '아버지': '아버님', '보호자': '보호자님' }[hw] || '어머님';
     if (!r) return ho + ' 안녕하세요. 보내 주신 내용 확인했습니다. 감사합니다.';
     const nm = cur.s['이름'], given = nm.length >= 3 ? nm.slice(1) : nm;
     const name = given + (smsJong(given) ? '이는' : '는');                      // 하늘이는 / 지우는
