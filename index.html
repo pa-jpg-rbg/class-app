@@ -316,9 +316,20 @@ html.app{zoom:.875}
   }
 
   function parseDateToken(tok, today) {
+    // 날짜 말 + 조사(은·는·도·에): «내일은», «어제도» (2026-12-11)
+    tok = tok.replace(/^(오늘|내일|모레|어제|그제|그저께|(?:다음주|담주|지난주|저번주|이번주)?[월화수목금토일]요일)(은|는|도|에|에는)$/, '$1');
     if (tok === '오늘') return today;
+    if (tok === '내일') return shiftDate(today, 1);
+    if (tok === '모레') return shiftDate(today, 2);
     if (tok === '어제') return shiftDate(today, -1);
     if (tok === '그제' || tok === '그저께') return shiftDate(today, -2);
+    // 요일 = 이번 주(월~일) 그 요일. «다음주 월요일» +7, «지난주 월요일» -7
+    let w = tok.match(/^(다음주|담주|지난주|저번주|이번주)?([월화수목금토일])요일$/);
+    if (w) {
+      const now = (new Date(today + 'T00:00:00').getDay() + 6) % 7, day = ('월화수목금토일').indexOf(w[2]);
+      const wk = /^(다음|담)/.test(w[1] || '') ? 7 : /^(지난|저번)/.test(w[1] || '') ? -7 : 0;
+      return shiftDate(today, day - now + wk);
+    }
     let m = tok.match(/^(\d{4})[.\-\/](\d{1,2})[.\-\/](\d{1,2})\.?$/);
     if (m) return validDate(+m[1], +m[2], +m[3]) ? ymd(+m[1], +m[2], +m[3]) : null;
     m = tok.match(/^(\d{1,2})[.\/\-](\d{1,2})\.?$/);
@@ -439,7 +450,8 @@ html.app{zoom:.875}
       let note = '';
       const hash = line.indexOf('#');
       if (hash >= 0) { note = line.slice(hash + 1).trim(); line = line.slice(0, hash).trim(); }
-      line = line.replace(WEEKDAY_RE, '').replace(/(\d{1,2})\s*월\s*(\d{1,2})\s*일/g, '$1/$2');
+      line = line.replace(WEEKDAY_RE, '').replace(/(\d{1,2})\s*월\s*(\d{1,2})\s*일/g, '$1/$2')
+        .replace(/(다음|담|지난|저번|이번)\s*주\s*(?=[월화수목금토일]요일)/g, '$1주');   // «다음 주 월요일» → 한 낱말
       line = line.replace(/(\d)\s+교시/g, '$1교시')
         .replace(/((?:\d\s*,\s*)+\d)\s*교시/g, m => m.replace('교시', '').split(/\s*,\s*/).map(x => x.trim() + '교시').join(' '));
       // 기간: '9/4 ~ 9/8', '9/4-8', '9/4부터 8일까지' → '9/4~9/8' 한 낱말로 ('9/4부터 3교시'는 건드리지 않음)
