@@ -451,6 +451,7 @@ html.app{zoom:.875}
       let ev = null, rep = null;
       const periodSpecs = [];
       let aliasReason = null;
+      let askKind = false;   // 문자에서 종류를 못 찾아 넣은 «종류?» (2026-12-10)
 
       line.split(/[\s,，、·]+/).filter(Boolean).forEach(tok => {
         const rg = parseDateRange(tok, ctx.today);
@@ -471,6 +472,7 @@ html.app{zoom:.875}
           return;
         }
 
+        if (tok === '종류?') { askKind = true; return; }
         const alias = tok.match(ALIAS_RE);
         if (alias) { fullType = ALIAS[alias[1]].cat + alias[2]; aliasReason = ALIAS[alias[1]].reason; return; }
         if (ctx.types.indexOf(tok) >= 0) { fullType = tok; return; }
@@ -506,7 +508,8 @@ html.app{zoom:.875}
 
       // 분류 정하기
       let type = fullType, typeGuessed = false;
-      if (!type) {
+      // «종류?»가 남아 있으면 사유로 결석을 짐작하지 않음 → «분류를 골라 주세요»
+      if (!type && !(askKind && !kind)) {
         const learned = ctx.typeByReason[reason];
         if (!cat && learned && (!kind || learned.endsWith(kind))) { type = learned; typeGuessed = true; }
         else {
@@ -1015,14 +1018,22 @@ html.app{zoom:.875}
   }
 
   /** 알림 방식이면 보낸 사람 자리에 연락처 이름이 옴: «하늘 엄마», «김하늘 어머니», «김하늘» */
-  function smsFindByName(title, students) {
+  // 이름 → 부르는 이름: 김하늘 → 하늘, 남궁민수 → 민수, 지우 → 지우
+  const smsGiven = n => n.length === 4 ? n.slice(2) : n.length === 3 ? n.slice(1) : n;
+  /** body=true(문자 본문): 보낸 사람은 «하늘이 엄마입니다»처럼 자기를 밝힐 때만 읽음
+   *  (본문 아무 데나 나온 «할머니 장례식»·«이모티콘»을 보낸 사람으로 보지 않게, 2026-12-10) */
+  function smsFindByName(title, students, body) {
     const t = String(title || '').replace(/\s+/g, '');
     if (!t) return null;
-    const who = /엄마|어머니|어머님|맘|모친|\(모\)/.test(t) ? '어머니' : /아빠|아버지|아버님|부친|\(부\)/.test(t) ? '아버지'
-      : /보호자|학부모|할머니|할아버지|이모|고모/.test(t) ? '보호자' : '학생';
-    const hits = students.filter(s => { const n = s['이름'] || '', g = n.length >= 3 ? n.slice(1) : ''; return n && (t.indexOf(n) >= 0 || (g && t.indexOf(g) >= 0)); });
-    if (hits.length !== 1) return null;   // 없거나 둘 이상이면 모르는 사람으로
-    return { s: hits[0], who };
+    const self = body ? (t.match(/(엄마|어머니|어머님|아빠|아버지|아버님|할머니|할아버지|이모|고모|삼촌|보호자)(입니다|이에요|예요|에요|인데|임다|임|이고|이구요|이요)/) || [])[1] || '' : t;
+    const who = /엄마|어머니|어머님|맘|모친|\(모\)/.test(self) ? '어머니' : /아빠|아버지|아버님|부친|\(부\)/.test(self) ? '아버지'
+      : /보호자|학부모|할머니|할아버지|이모(?!티)|고모|삼촌/.test(self) ? '보호자' : '학생';
+    const hits = students.filter(s => { const n = s['이름'] || '', g = n.length >= 3 ? smsGiven(n) : ''; return n && (t.indexOf(n) >= 0 || (g && t.indexOf(g) >= 0)); });
+    // 성까지 쓴 이름이 하나면 그 학생 (김하늘·이하늘이 같은 반이어도 «김하늘»은 찾음)
+    const full = hits.filter(s => s['이름'].length >= 3 && t.indexOf(s['이름']) >= 0);
+    const one = hits.length === 1 ? hits[0] : full.length === 1 ? full[0] : null;
+    if (!one) return null;   // 없거나 둘 이상이면 모르는 사람으로
+    return { s: one, who };
   }
 
   const SMS_REASONS = [
@@ -1049,21 +1060,40 @@ html.app{zoom:.875}
   /** 문자 내용 → { date, kind, cat, per, reason } (추측. 선생님이 미리보기에서 고침) */
   function smsGuess(body, today, labels) {
     const t = String(body).replace(/\s+/g, ' ');
-    let date = today;
-    if (/모레/.test(t)) date = shiftDate(today, 2);
-    else if (/내일/.test(t)) date = shiftDate(today, 1);
-    const m = t.match(/(\d{1,2})\s*월\s*(\d{1,2})\s*일/) || t.match(/(?:^|[^\d])(\d{1,2})\/(\d{1,2})(?![\d])/);
-    if (m) { const d = parseDateToken(m[1] + '/' + m[2], today); if (d) date = d; }
+    // 종류: 위에서부터 먼저 맞는 것. 낱말이 분명한 것(조퇴·지각·결석) → 돌려 말한 것 순서 (2026-12-10 점검)
+    //  «늦게까지 열이 나서 쉬게» = 결석, «검사 결과» ≠ 결과, «병원 들렀다 보낼게요»·«10시쯤 등교» = 지각
+    const KIND_RE = [
+      ['조퇴', /조퇴|일찍\s*(하교|보내|데리|귀가|가야|가려)|먼저\s*(하교|보내|귀가)|중간에\s*(하교|보내|데리|나와|나가)/],
+      ['결과', /\d\s*교시\s*(만\s*)?결과|결과\s*(로\s*)?(처리|부탁|해\s*주)/],
+      ['지각', /지각/],
+      ['결석', /결석|못\s*(가|갈|보내|등교|나가)|등교\s*(를|가|는)?\s*(못|안|어렵)|쉬[게겠어]|쉴\s*[게께래]|쉬도록|쉬어야|하루\s*쉬|안\s*보내|집에서\s*쉬/],
+      ['지각', /늦[을겠]|늦어[요질지서]|늦게\s*(갈|가[요겠는]|등교|보내|보낼|도착|학교)|늦잠|교시\s*(에|부터|쯤|까지)?\s*(등교|가[요겠려게]|갈|들어|보내|보낼|도착)|\d\s*시\s*(쯤|에|까지|반|경)?\s*(쯤|에|까지)?\s*(등교|학교|보내|보낼|도착|가[요겠려]|갈)|(들렀다|들러서|갔다가?|다녀와서|다녀오고|받고|진료\s*후에?|치료\s*후에?|검사\s*후에?)\s*(\S+\s*){0,2}?(등교|학교|가[요겠려게]|갈|보내|보낼|데려다)/],
+    ];
+    let kind = '', kpos = t.length;
+    for (const [k, re] of KIND_RE) { const km = t.match(re); if (km) { kind = k; kpos = km.index; break; } }
 
-    let kind = '';
-    if (/조퇴|일찍\s*(하교|보내|데리|귀가|가야|가려)|먼저\s*(하교|보내|귀가)|중간에\s*(하교|보내|데리|나와|나가)/.test(t)) kind = '조퇴';
-    else if (/지각|늦[게어을겠는]|교시\s*(에|부터|쯤|까지)?\s*(등교|가[요겠려게]|갈|들어|보내|도착)|들렀다(가)?\s*(등교|학교|가|갈|보내)|(진료|치료|검사)\s*(받고|후에?|하고)\s*(등교|학교|가|갈|보내)/.test(t)) kind = '지각';
-    else if (/결석|못\s*(가|갈|보내|등교|나가)|등교\s*(를|가|는)?\s*(못|안|어렵)|쉬[게겠어]|쉴\s*[게께래]|쉬도록|쉬어야|하루\s*쉬|안\s*보내|집에서\s*쉬/.test(t)) kind = '결석';
-    else if (/결과/.test(t)) kind = '결과';
+    // 날짜: 종류 말 바로 앞에 나온 날짜 말(없으면 처음 것). «오늘 결석하고 내일은 등교» = 오늘, «오늘 병원 가서 내일 결석» = 내일
+    const dc = [], dadd = (re, f) => { let m; re.lastIndex = 0; while ((m = re.exec(t))) { const d = f(m); if (d) dc.push({ i: m.index, d }); } };
+    dadd(/오늘/g, () => today);
+    dadd(/내일/g, () => shiftDate(today, 1));
+    dadd(/모레/g, () => shiftDate(today, 2));
+    dadd(/어제(?!\s*(밤|저녁|새벽|오후|부터))/g, () => shiftDate(today, -1));
+    dadd(/(\d{1,2})\s*월\s*(\d{1,2})\s*일/g, m => parseDateToken(m[1] + '/' + m[2], today));
+    dadd(/(?:^|[^\d.\/])(\d{1,2})[\/.](\d{1,2})(?![\d.\/])/g, m => parseDateToken(m[1] + '/' + m[2], today));
+    // 요일: 지난 일(했던·했는데·지난주…)이면 지난 그 요일, 아니면 오늘부터 앞으로 그 요일
+    const past = /했던|했는데|했어|했습니다|였어|였는데|였습니다|지난|저번|한\s*거|했던\s*거/.test(t);
+    dadd(/([월화수목금])요일/g, m => {
+      const w = '일월화수목금토'.indexOf(m[1]), now = new Date(today + 'T00:00:00').getDay();
+      return shiftDate(today, past ? -((now - w + 7) % 7) : (w - now + 7) % 7);
+    });
+    const before = dc.filter(x => x.i <= kpos).sort((a, b) => b.i - a.i)[0];
+    const date = (before || dc.sort((a, b) => a.i - b.i)[0] || { d: today }).d;
 
     let cat = '', reason = '';
     const hit = SMS_REASONS.find(([re]) => re.test(t));
     if (hit) { cat = hit[1]; reason = hit[2]; }
+    // 체험학습·경조사·면접·대회는 종류 말이 없어도 보통 하루 결석
+    if (!kind && cat === '인정' && reason !== '생리통') kind = '결석';
 
     let per = '';
     const has = x => labels.indexOf(String(x)) >= 0;
@@ -1076,8 +1106,8 @@ html.app{zoom:.875}
         if (!/^\s*까지/.test(after)) n -= 1;
         per = n >= 1 && has(n) ? n + '교시까지' : '조회까지';
       } else if (kind === '조퇴') {
-        // «4교시 끝나고 조퇴» → 5교시부터
-        if (/^\s*(끝나고|마치고|후|이후|끝나면|마치면|끝난|마친)/.test(after)) n += 1;
+        // «4교시 끝나고 조퇴»·«2교시까지만 하고 조퇴» → 다음 교시부터
+        if (/^\s*(끝나고|마치고|후|이후|끝나면|마치면|끝난|마친|까지)/.test(after)) n += 1;
         per = has(n) ? n + '교시부터' : (has('종') ? '종례부터' : '');
       } else if (kind === '결과' && has(n)) per = n + '교시';
     } else if (kind === '조퇴' && /점심/.test(t) && has('점')) per = '점심부터';
@@ -1088,9 +1118,10 @@ html.app{zoom:.875}
   function smsLine(g, idTok) {
     const d = new Date(g.date + 'T00:00:00');
     // 생리는 늘 «생리○○»로 적음 — 종류를 못 찾으면 결석. (빈칸이면 시트에서 배운 분류가 끼어들어 질병결석이 될 수 있음)
+    // 종류를 못 찾으면 «종류?» — 해석기가 사유만 보고 결석 하루 전체로 정하지 않게(선생님이 고침, 2026-12-10)
     const type = g.reason === '생리통' ? '생리' + (g.kind || '결석')
-      : (g.cat && g.kind ? g.cat + g.kind : g.kind);
-    return [(d.getMonth() + 1) + '/' + d.getDate(), idTok, type, g.per, type && /^생리/.test(type) ? '' : g.reason].filter(Boolean).join(' ');
+      : !g.kind ? '종류?' : (g.cat ? g.cat + g.kind : g.kind);
+    return [(d.getMonth() + 1) + '/' + d.getDate(), idTok, type, g.per, /^생리/.test(type) ? '' : g.reason].filter(Boolean).join(' ');
   }
 
   const smsJong = w => { const c = String(w).slice(-1).charCodeAt(0) - 0xac00; return c >= 0 && c < 11172 && c % 28 !== 0; };
@@ -1104,7 +1135,7 @@ html.app{zoom:.875}
     const hw = cur.who || (smsNums(cur)[0] || [])[0];
     const ho = { '어머니': '어머님', '아버지': '아버님', '보호자': '보호자님' }[hw] || '어머님';
     if (!r) return ho + ' 안녕하세요. 보내 주신 내용 확인했습니다. 감사합니다.';
-    const nm = cur.s['이름'], given = nm.length >= 3 ? nm.slice(1) : nm;
+    const nm = cur.s['이름'], given = smsGiven(nm);
     const name = given + (smsJong(given) ? '이는' : '는');                      // 하늘이는 / 지우는
     const d = new Date(r.date + 'T00:00:00');
     const when = r.date === D.today ? '오늘' : r.date === shiftDate(D.today, 1) ? '내일' : r.date === shiftDate(D.today, -1) ? '어제'
@@ -1143,7 +1174,7 @@ html.app{zoom:.875}
     if (fw) { SMS_IN.from = fw[0]; return smsPick(fw[1].s, fw[1].who); }
     if (SMS_IN.share) {
       // 공유: 제목(보낸 사람 이름이 올 때) → 본문 속 이름 순서로 찾기. 못 찾으면 선생님이 고름
-      const f = smsFindByName(SMS_IN.title, D.students) || smsFindByName(SMS_IN.body, D.students);
+      const f = smsFindByName(SMS_IN.title, D.students) || smsFindByName(SMS_IN.body, D.students, true);
       return smsPick(f ? f.s : null, f && f.who !== '학생' ? f.who : '');
     }
     const found = smsFindSender(SMS_IN.from, D.students);
@@ -1182,7 +1213,7 @@ html.app{zoom:.875}
   }
   function smsPickId(id) {
     const s = D.students.find(x => x['학번'] === String(id));
-    const f = s && smsFindByName(SMS_IN.body, [s]);
+    const f = s && smsFindByName(SMS_IN.body, [s], true);
     if (s) smsPick(s, f && f.who !== '학생' ? f.who : '');
   }
 
@@ -1201,10 +1232,14 @@ html.app{zoom:.875}
     const box = $('smsBox');
     box.style.display = '';
     // 자동(Automate)으로 온 문자는 보낸 사람에게만 답장. 공유는 보낸 사람을 모르니 보호자 번호를 다 보여 줌
+    // 입력칸에서 학생을 바꿔 저장했으면 답장 이름·번호도 그 학생으로
+    const rs = r && r.id && r.id !== smsCur.s['학번'] && D.students.find(x => x['학번'] === String(r.id));
+    if (rs) smsCur.s = rs;
     let nums = smsNums(smsCur);
     if (!SMS_IN.share && smsCur.who) nums = nums.slice(0, 1);
     const sub = SMS_IN.via === 'sub' || !!smsSubNum(), hi = ' style="background:var(--ac);color:#fff"';
-    const subB = nums[0] ? '<button class="ghost"' + (sub ? hi : '') + ' onclick="smsSub()">업무폰으로 보내기</button>' : '';
+    // 업무폰 번호를 넣어 둔 폰(개인폰)·업무폰이 넘겨준 문자일 때만 (업무폰 자신에겐 필요 없음)
+    const subB = nums[0] && sub ? '<button class="ghost"' + (sub ? hi : '') + ' onclick="smsSub()">업무폰으로 보내기</button>' : '';
     const btn = (x, i) => '<button class="ghost"' + (i || sub ? '' : hi) + ' onclick="smsSend(\'' + x[1] + '\')">' + esc(x[0]) + '께 보내기</button>';
     box.innerHTML = '<div class="card"><div class="t"><b>' + esc(smsCur.s['이름']) + ' ' + esc(nums[0] ? nums[0][0] : '보호자') + '께 답장</b>' + (nums[0] ? '<span class="chip">' + esc(smsNum(nums[0][1])) + '</span>' : '') + '</div>' +
       '<textarea id="smsText" class="sms-text"></textarea>' +
