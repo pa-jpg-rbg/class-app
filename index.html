@@ -119,6 +119,7 @@ html.app{zoom:.875}
 .nb .at{position:absolute;top:3px;right:6px;font-size:10px;font-weight:600;color:var(--org)}
 .nb.ab{background:var(--redbg);border-color:#f3cdc8;color:var(--red)}.nb.ab small,.nb.ab .at{color:var(--red)}
 .nb.on .at{color:#fff;opacity:.85}
+.nb{-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
 .docedit{display:grid;grid-template-columns:44px 1fr;gap:8px 10px;align-items:center;padding:12px;margin:6px 0 10px;border:1px solid var(--line);border-radius:10px;background:var(--soft);font-size:14px}
 .docedit .l{font-size:13px;color:var(--mut)}
 .docedit select,.docedit input{height:38px;width:100%;min-width:0;border:1px solid #dcdcda;border-radius:8px;padding:0 8px;background:#fff;font:inherit;color:inherit}
@@ -924,14 +925,15 @@ html.app{zoom:.875}
   }
   function renderCheck() {
     const att = chkAtt($('chkDate').value);
-    $('chkGrid').innerHTML = D.students.map(s => {
+    $('chkGrid').innerHTML = D.students.map((s, i) => {
       const id = s['학번'];
       const a = att[id], at = a ? '<span class="at">' + esc(a.t.join('·')) + '</span>' : '';
-      return '<button class="nb' + (chk.has(id) ? ' on' : a && a.ab ? ' ab' : '') + '" onclick="tgChk(\'' + id + '\')">' + at + '<small>' + id.slice(-2) + '</small>' + esc(s['이름']) + '</button>';
+      return '<button class="nb' + (chk.has(id) ? ' on' : a && a.ab ? ' ab' : '') + '" data-i="' + i + '" onclick="tgChk(\'' + id + '\')">' + at + '<small>' + id.slice(-2) + '</small>' + esc(s['이름']) + '</button>';
     }).join('');
     $('chkInfo').textContent = '출석 ' + chk.size + ' / ' + D.students.length + (chkSaved ? ' · 저장된 기록 있음' : ' · 아직 저장 안 함');
   }
   function tgChk(id) {
+    if (chkLong) { chkLong = false; return; }   // 꾹 눌러 전화 건 뒤 따라오는 누름은 무시
     chkDirty = true;
     if (chk.has(id)) chk.delete(id); else chk.add(id);
     renderCheck(); msg('chkMsg', '');
@@ -950,6 +952,27 @@ html.app{zoom:.875}
     chkKeep(d.check.date, d.check.present, d.check.saved);
     if ($('chkDate').value === d.check.date && !chkDirty) { chk = new Set(d.check.present); chkSaved = d.check.saved; if ($('chkGrid').children.length) renderCheck(); }
   }
+  // 출석 표시 안 된 학생 칸을 꾹 누르면 학생 연락처로 전화 (2026-12-15)
+  let chkLong = false, chkTimer = 0, chkAt = null;
+  function chkCall(s) {
+    const n = (String(s['학생 연락처'] || '').match(/[\d+][\d\-\s.)(]{7,}\d/) || [])[0];
+    if (!n) return msg('chkMsg', s['이름'] + ' 학생 연락처가 없어요.', 'bad');
+    if (navigator.vibrate) navigator.vibrate(30);
+    const a = document.createElement('a'); a.href = 'tel:' + tel(n); a.click();   // 학생 카드의 전화 링크와 같은 방식
+  }
+  (function () {
+    const g = $('chkGrid'), stop = () => { clearTimeout(chkTimer); chkTimer = 0; };
+    g.addEventListener('pointerdown', e => {
+      chkLong = false; stop();
+      const b = e.target.closest('.nb'), s = b && D.students[+b.dataset.i];
+      if (!s || chk.has(s['학번'])) return;
+      chkAt = [e.clientX, e.clientY];
+      chkTimer = setTimeout(() => { chkTimer = 0; chkLong = true; chkCall(s); }, 600);
+    });
+    g.addEventListener('pointermove', e => { if (chkTimer && Math.hypot(e.clientX - chkAt[0], e.clientY - chkAt[1]) > 10) stop(); });
+    ['pointerup', 'pointercancel', 'pointerleave'].forEach(t => g.addEventListener(t, stop));
+    g.addEventListener('contextmenu', e => { if (e.target.closest('.nb')) e.preventDefault(); });
+  })();
   function loadCheck() {
     const date = $('chkDate').value; if (!date) return;
     chkDirty = false;
