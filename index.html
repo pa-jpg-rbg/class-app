@@ -1235,7 +1235,7 @@ html.app{zoom:.875}
     $('smsBox').innerHTML = '<div class="card"><div class="t"><b>' + head + '</b><span class="chip">' + esc(chip) + '</span></div>' +
       '<div class="sms-body">' + esc(SMS_IN.body) + '</div>' + pick +
       '<div class="msg">' + (s ? '아래 입력칸에 넣었어요. 고칠 곳을 고친 뒤 저장하세요.' : '누구 이야기인지 못 찾았어요. 학생을 골라 주세요.') + '</div>' +
-      '<div style="display:flex;gap:8px">' + (s ? '<button class="ghost" onclick="smsReply(null)">넣지 않고 답장만</button>' : '') + '<button class="ghost" onclick="smsClose()">닫기</button></div></div>';
+      '<div style="display:flex;gap:8px">' + (s ? '<button class="ghost" onclick="smsReplyOnly()">넣지 않고 답장만</button>' : '') + '<button class="ghost" onclick="smsClose()">닫기</button></div></div>';
     if (s) {
       const g = smsGuess(SMS_IN.body, D.today, ctx.periodLabels);
       let line = smsLine(g, s['학번']);
@@ -1262,6 +1262,14 @@ html.app{zoom:.875}
     return out;
   }
   /** 답장 칸 보이기 (r = 저장한 줄 또는 null) */
+  /** [넣지 않고 답장만]: 시트엔 안 넣고, 입력칸 첫 줄로 저장할 때와 같은 답장 (2026-12-15 사용자 요청) */
+  function smsReplyOnly() {
+    let r = (rows || []).filter(x => x.include)[0] || (rows || [])[0];
+    // 질병·인정을 몰라 «종류?»인 줄도 결석·지각·조퇴·결과 낱말이 있으면 그 말로 답장
+    const k = r && !r.type && ($('text').value.match(/결석|지각|조퇴|결과/) || [])[0];
+    if (k) r = Object.assign({}, r, { type: k });
+    smsReply(r && r.date && r.type ? r : null);
+  }
   function smsReply(r) {
     if (!smsCur) return;
     const box = $('smsBox');
