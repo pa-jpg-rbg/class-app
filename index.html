@@ -93,6 +93,7 @@ nav button.on{color:var(--ac);font-weight:700}
 .pi.done{background:#faf8fc;border-left-color:#cbbfdb}
 .pi.done .w,.pi.done .tx,.pi.done .pp{color:#b3abbd;text-decoration:line-through}.pi.done .sd{color:#cfc9d6}
 .pi.done .ch i:not(.on){color:#c2bccb;border-color:#eeeaf2;background:#faf8fc}
+.pi{scroll-margin:12px 0 96px}   /* 아래 고정 메뉴에 안 가리게 */
 .pi.cur{border-left-color:var(--ac);background:var(--soft)}
 .pgap{height:12px;border-top:1px solid #eeeaf2}
 .pkey{font-size:12px;color:#6b6377;display:flex;flex-wrap:wrap;gap:4px 10px}
@@ -666,7 +667,7 @@ html.app{zoom:.875}
     const [y, m] = paperYm.split('-').map(Number); const t = new Date(y, m - 1 + n, 1);
     paperYm = t.getFullYear() + '-' + String(t.getMonth() + 1).padStart(2, '0'); paperCur = 0; loadPaper();
   }
-  function renderPaper() {
+  function renderPaper(follow) {   // follow = 키보드로 옮김 → 지금 줄을 화면 가운데로
     const p = paper, mk = p.marks || {}, m = Number(p.ym.slice(5));
     const it = paperItems = [];   // {k, ev, html} / null = 빈 줄
     const who = r => '<span class="w">' + esc(r.id) + ' ' + esc(r.name) + '</span>';
@@ -697,7 +698,7 @@ html.app{zoom:.875}
     $('paperBox').innerHTML = '<div class="pnav"><button aria-label="이전 달" onclick="movePaper(-1)">‹</button><b>' + m + '월</b><button aria-label="다음 달" onclick="movePaper(1)">›</button></div>' +
       '<div class="pcnt">정리 완료 ' + done + ' / ' + real.length + '</div><div class="plist">' + html + '</div>' +
       '<div class="pkey"><span><kbd>Enter</kbd> 정리 끝·다음</span><span><kbd>1</kbd> 증빙 <kbd>2</kbd> 사유 기재</span><span><kbd>F</kbd> 수정 필요</span><span><kbd>↑</kbd><kbd>↓</kbd> 이동</span><span><kbd>⌫</kbd> 되돌리기</span></div><div class="msg" id="paperMsg"></div>';
-    const cur = document.querySelector('#paperBox .pi.cur'); if (cur && cur.scrollIntoView) cur.scrollIntoView({ block: 'nearest' });
+    const cur = document.querySelector('#paperBox .pi.cur'); if (cur && cur.scrollIntoView) cur.scrollIntoView({ block: follow ? 'center' : 'nearest' });
   }
   function setPaper(k, v) {
     const mk = paper.marks = paper.marks || {};
@@ -728,7 +729,7 @@ html.app{zoom:.875}
     else if (k === 'f' || k === 'F' || k === 'ㄹ') setPaper('fix|' + x.k, mk['fix|' + x.k] ? '' : 'fix');
     else if (k === 'Backspace') setPaper(x.k, '');
     else return;
-    e.preventDefault(); renderPaper();
+    e.preventDefault(); renderPaper(true);
   });
 
   /* 일정 · 전달사항 */
