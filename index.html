@@ -1109,7 +1109,7 @@ html.app{zoom:.875}
     for (const [k, re] of KIND_RE) { const km = t.match(re); if (km) { kind = k; kpos = km.index; break; } }
 
     // 날짜: 종류 말 바로 앞에 나온 날짜 말(없으면 처음 것). «오늘 결석하고 내일은 등교» = 오늘, «오늘 병원 가서 내일 결석» = 내일
-    const dc = [], dadd = (re, f) => { let m; re.lastIndex = 0; while ((m = re.exec(t))) { const d = f(m); if (d) dc.push({ i: m.index, d }); } };
+    const dc = [], dadd = (re, f) => { let m; re.lastIndex = 0; while ((m = re.exec(t))) { const d = f(m); if (d) dc.push({ i: m.index, e: m.index + m[0].length, d }); } };
     dadd(/오늘/g, () => today);
     dadd(/내일/g, () => shiftDate(today, 1));
     dadd(/모레/g, () => shiftDate(today, 2));
@@ -1122,8 +1122,22 @@ html.app{zoom:.875}
       const w = '일월화수목금토'.indexOf(m[1]), now = new Date(today + 'T00:00:00').getDay();
       return shiftDate(today, past ? -((now - w + 7) % 7) : (w - now + 7) % 7);
     });
-    const before = dc.filter(x => x.i <= kpos).sort((a, b) => b.i - a.i)[0];
-    const date = (before || dc.sort((a, b) => a.i - b.i)[0] || { d: today }).d;
+    // 결석 날짜가 아닌 날짜 말은 뺌 (2026-12-17): «결석합니다. 내일은 등교할게요»·«내일 확인서 보낼게요» = 오늘 결석. 남는 게 없으면 오늘
+    const END = /[.!?~]|(?:요|다|고|지만|[는은]데|니까)(?=\s|$)/;
+    const use = dc.filter(x => {
+      const rest = t.slice(x.e), next = Math.min(...dc.filter(y => y.i > x.i).map(y => y.i - x.e), rest.length);
+      const em = rest.slice(0, next).match(END), part = rest.slice(0, em ? em.index + em[0].length : next);
+      if (/^\s*까지/.test(rest)) return false;                               // «내일까지 쉬게» = 오늘부터
+      if (kpos >= x.i && kpos < x.e + part.length) return true;               // «내일 결석», «내일 10시쯤 등교»
+      if (/^(이요|이에요|예요|입니다|요)?[\s.!~]*$/.test(rest)) return true;       // «결석할 것 같아요 내일»
+      const after = x.i > kpos, why = SMS_REASONS.some(([re]) => re.test(part));
+      if (/못|안\s|어렵|어려|힘들/.test(part)) return true;
+      if (/(확인서|진단서|소견서|서류|신고서|신청서|처방전|결석계).*(보내|보낼|제출|드리|드릴|낼|챙)|연락|말씀|상태|경과|보고|봐서|괜찮|나아|좋아지|내리면/.test(part)) return false;
+      if (!why && (after || !/조퇴|결과/.test(kind)) && /등교|출석|학교\S*\s*(가|갈|갑)|갈\s*(수|게|거|것)|가겠|나갈|보내|보낼|뵙|뵐/.test(part)) return false;
+      return !(after && !why && /[.!?~]|(?:요|다)\s/.test(t.slice(kpos, x.i)));   // 다른 문장의 «내일 ○○»는 까닭 말이 있을 때만
+    });
+    const before = use.filter(x => x.i <= kpos).sort((a, b) => b.i - a.i)[0];
+    const date = (before || use.sort((a, b) => a.i - b.i)[0] || { d: today }).d;
 
     let cat = '', reason = '';
     const hit = SMS_REASONS.find(([re]) => re.test(t));
@@ -1174,7 +1188,8 @@ html.app{zoom:.875}
     const nm = cur.s['이름'], given = smsGiven(nm);
     const name = given + (smsJong(given) ? '이는' : '는');                      // 하늘이는 / 지우는
     const d = new Date(r.date + 'T00:00:00');
-    const when = r.date === D.today ? '오늘' : r.date === shiftDate(D.today, 1) ? '내일' : r.date === shiftDate(D.today, -1) ? '어제'
+    const now = localToday();   // 늘 폰 날짜 (저장해 둔 옛 D.today 로 «내일»이 되지 않게)
+    const when = r.date === now ? '오늘' : r.date === shiftDate(now, 1) ? '내일' : r.date === shiftDate(now, -1) ? '어제'
       : (d.getMonth() + 1) + '월 ' + d.getDate() + '일';
     let type = r.type || '출결';
     // 시트엔 인정결석+사유 생리통으로 들어가도 학부모께는 «생리결석»으로
@@ -1238,7 +1253,7 @@ html.app{zoom:.875}
       '<div class="msg">' + (s ? '아래 입력칸에 넣었어요. 고칠 곳을 고친 뒤 저장하세요.' : '누구 이야기인지 못 찾았어요. 학생을 골라 주세요.') + '</div>' +
       '<div style="display:flex;gap:8px">' + (s ? '<button class="ghost" onclick="smsReplyOnly()">넣지 않고 답장만</button>' : '') + '<button class="ghost" onclick="smsClose()">닫기</button></div></div>';
     if (s) {
-      const g = smsGuess(SMS_IN.body, D.today, ctx.periodLabels);
+      const g = smsGuess(SMS_IN.body, localToday(), ctx.periodLabels);
       let line = smsLine(g, s['학번']);
       // 학번으로 못 찾으면 이름으로
       if (!(parseText(line, ctx)[0] || {}).id) line = smsLine(g, s['이름']);
